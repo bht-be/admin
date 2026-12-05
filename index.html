@@ -99,6 +99,18 @@ h3{font-size:15px;margin:6px 2px 10px}
 .top3 b{color:var(--flame);flex:none}
 .toast{position:fixed;left:50%;bottom:calc(20px + var(--sab));transform:translateX(-50%);background:#1d1d1f;color:#fff;padding:10px 18px;border-radius:999px;font-size:14px;font-weight:600;z-index:100;max-width:92vw;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.3);animation:tin .2s ease both}
 .toast.bad{background:var(--red)}
+.av{overflow:hidden}.av img{width:100%;height:100%;object-fit:cover;display:block}
+.av.zoom{cursor:zoom-in}
+.pimg{display:block;width:100%;max-height:460px;object-fit:cover;border-radius:14px;margin:0 0 10px;background:rgba(120,120,128,.12);cursor:zoom-in}
+.lb{position:fixed;inset:0;z-index:200;background:rgba(0,0,0,.88);display:flex;align-items:center;justify-content:center;padding:calc(16px + var(--sat)) 16px calc(16px + var(--sab));cursor:zoom-out}
+.lb img{max-width:100%;max-height:100%;object-fit:contain;border-radius:10px}
+.pick{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.pick img{width:96px;height:96px;object-fit:cover;border-radius:12px}
+.cm .cav{width:28px;height:28px;border-radius:9px;font-size:15px}
+.ld{display:flex;flex-direction:column;align-items:center;gap:12px;padding:48px 0;color:var(--muted);font-weight:600;font-size:13.5px}
+.sp{width:30px;height:30px;border:3px solid rgba(120,120,128,.25);border-top-color:var(--flame);border-radius:50%;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.card.ban{box-shadow:0 0 0 1.5px rgba(239,68,68,.35)}
 @keyframes tin{from{opacity:0;transform:translate(-50%,8px)}to{opacity:1;transform:translate(-50%,0)}}
 @media(min-width:700px){.grid{grid-template-columns:repeat(4,1fr)}}
 </style>
@@ -164,13 +176,43 @@ function errMsg(e){
   if(e&&e.code==="permission-denied")return "Permission denied: this account isn't allowed by your Firestore rules.";
   return (e&&e.message)||String(e);
 }
+const loader=txt=>h("div",{class:"ld",role:"status"},h("div",{class:"sp"}),txt||"Loading\u2026");
+const isImg=v=>typeof v==="string"&&(v.indexOf("data:image/")===0||/^https?:\/\//.test(v));
+function openImg(src){
+  const lb=h("div",{class:"lb",onclick:()=>lb.remove()},h("img",{src:src,alt:""}));
+  document.body.append(lb);
+}
+function avEl(v,cls,fallback){
+  const p=isImg(v);
+  return h("div",{class:"av"+(cls?" "+cls:"")+(p?" zoom":""),onclick:p?()=>openImg(v):null},p?h("img",{src:v,alt:"",loading:"lazy"}):(v||fallback||"?"));
+}
+const CLD_CLOUD="nfgtm00r",CLD_PRESET="ml_default";
+async function shrinkImage(file,max){
+  const url=URL.createObjectURL(file);
+  try{
+    const img=await new Promise((ok,no)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=()=>no(new Error("bad image"));i.src=url;});
+    const r=Math.min(1,max/Math.max(img.width,img.height));
+    const c=document.createElement("canvas");c.width=Math.round(img.width*r);c.height=Math.round(img.height*r);
+    const x=c.getContext("2d");x.fillStyle="#fff";x.fillRect(0,0,c.width,c.height);x.drawImage(img,0,0,c.width,c.height);
+    return await new Promise((ok,no)=>c.toBlob(b=>b?ok(b):no(new Error("compress failed")),"image/jpeg",0.82));
+  }finally{URL.revokeObjectURL(url);}
+}
+async function uploadPhoto(file){
+  const blob=await shrinkImage(file,1280);
+  const pid="bht_admin_"+Date.now().toString(36)+"_"+Math.random().toString(36).slice(2,10);
+  const fd=new FormData();fd.append("file",blob,pid+".jpg");fd.append("public_id",pid);fd.append("upload_preset",CLD_PRESET);
+  const r=await fetch("https://api.cloudinary.com/v1_1/"+CLD_CLOUD+"/image/upload",{method:"POST",body:fd});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok||!j.secure_url)throw new Error((j.error&&j.error.message)||"upload failed ("+r.status+")");
+  return j.secure_url;
+}
 async function run(okMsg,fn){
   try{await fn();if(okMsg)toast(okMsg);return true;}
   catch(e){console.error(e);toast(errMsg(e),true);return false;}
 }
 
 /* ================= state ================= */
-const S={unf:false,ur:[],urep:[],uq:"",uview:"msgs",tab:"posts",posts:[],q:"",cpost:"",comments:[],reply:null,chat:[],presence:[],offset:0,unsubs:[],timers:[],selSig:""};
+const S={unf:false,ur:[],urep:[],uq:"",uview:"msgs",tab:"posts",posts:[],users:[],priv:[],bans:[],uLoaded:false,uErr:false,pErr:false,pf:"all",pq:"",q:"",cpost:"",comments:[],reply:null,chat:[],presence:[],offset:0,unsubs:[],timers:[],selSig:""};
 const now=()=>Date.now()+S.offset;
 const presOn=u=>{const t=u&&u.ts&&u.ts.toMillis?u.ts.toMillis():0;if(!t||u.online===false)return false;const d=now()-t;return d<75000&&d>-120000;};
 async function syncClock(){
@@ -185,10 +227,10 @@ async function syncClock(){
 function stopAll(){
   S.unsubs.forEach(u=>{try{u();}catch(e){}});S.unsubs=[];
   S.timers.forEach(clearInterval);S.timers=[];
-  S.posts=[];S.comments=[];S.chat=[];S.presence=[];S.cpost="";S.reply=null;S.selSig="";
+  S.posts=[];S.comments=[];S.chat=[];S.presence=[];S.users=[];S.priv=[];S.bans=[];S.uLoaded=false;S.uErr=false;S.pErr=false;S.cpost="";S.reply=null;S.selSig="";
 }
-function listen(q,onData){
-  const un=q.onSnapshot(onData,e=>{console.error(e);toast(errMsg(e),true);});
+function listen(q,onData,onErr){
+  const un=q.onSnapshot(onData,e=>{console.error(e);toast(errMsg(e),true);if(onErr)onErr(e);});
   S.unsubs.push(un);
   return un;
 }
@@ -225,7 +267,7 @@ function showLogin(msg){
 }
 
 /* ================= app shell ================= */
-const TABS=[["posts","Posts"],["new","New post"],["comments","Comments"],["chat","Chat"],["unf","Unfiltered"],["stats","Stats"]];
+const TABS=[["posts","Posts"],["people","People"],["new","New post"],["comments","Comments"],["chat","Chat"],["unf","Unfiltered"],["stats","Stats"]];
 let panels={},tabBtns={};
 let postList,postCount,cSel,cList,cText,chips,replyBar,chatList,chatText,statsEl;
 
@@ -233,12 +275,13 @@ function setTab(t){
   S.tab=t;
   for(const k in panels){panels[k].classList.toggle("on",k===t);tabBtns[k].classList.toggle("on",k===t);}
   if(t==="stats")renderStats();
+  if(t==="people")renderPeople();
   window.scrollTo({top:0});
 }
 
 function startApp(user){
   stopAll();
-  panels={posts:buildPosts(),new:buildNew(),comments:buildComments(),chat:buildChat(),unf:buildUnf(),stats:buildStats()};
+  panels={posts:buildPosts(),people:buildPeople(),new:buildNew(),comments:buildComments(),chat:buildChat(),unf:buildUnf(),stats:buildStats()};
   tabBtns={};
   TABS.forEach(([k,l])=>{tabBtns[k]=h("button",{type:"button",class:"tab",onclick:()=>setTab(k)},l);});
   appEl.replaceChildren(
@@ -257,7 +300,7 @@ function startApp(user){
   listen(db.collection("posts").orderBy("timestamp","desc").limit(500),snap=>{
     S.posts=snap.docs.map(d=>({id:d.id,...d.data()}));
     renderPosts();fillSelect();if(S.tab==="stats")renderStats();
-  });
+  },()=>{postList.replaceChildren(h("p",{class:"empty"},"Couldn't load posts."));});
   listen(db.collection("chat_messages").orderBy("ts","desc").limit(100),snap=>{
     S.chat=snap.docs.map(d=>({id:d.id,...d.data()}));
     renderChat();
@@ -272,8 +315,21 @@ function startApp(user){
   listen(db.collection("unfiltered_reports").orderBy("createdAt","desc").limit(200),snap=>{
     S.urep=snap.docs.map(d=>({id:d.id,...d.data()}));renderUnf();
   });
+  listen(db.collection("users").orderBy("createdAt","desc").limit(500),snap=>{
+    S.users=snap.docs.map(d=>({id:d.id,...d.data()}));
+    S.uLoaded=true;renderPeople();
+  },()=>{S.uErr=true;renderPeople();});
+  listen(db.collection("users_private").limit(500),snap=>{
+    S.priv=snap.docs.map(d=>({id:d.id,...d.data()}));
+    S.pErr=false;renderPeople();
+  },()=>{S.pErr=true;renderPeople();});
+  listen(db.collection("banned_emails").limit(1000),snap=>{
+    S.bans=snap.docs.map(d=>({id:d.id,...d.data()}));
+    renderPeople();
+  });
   listen(db.collection("chat_presence").orderBy("ts","desc").limit(150),snap=>{
     S.presence=snap.docs.map(d=>({uid:d.id,...d.data()}));
+    if(S.tab==="people")renderPeople();
     if(S.tab==="stats")renderStats();
   });
 }
@@ -282,7 +338,7 @@ function startApp(user){
 function buildPosts(){
   const q=h("input",{class:"inp",type:"search",placeholder:"🔍  Search posts, names, cities…",oninput:e=>{S.q=e.target.value;renderPosts();}});
   postCount=h("div",{class:"count"});
-  postList=h("div");
+  postList=h("div",null,loader("Loading posts\u2026"));
   return h("section",{class:"panel"},
     h("div",{class:"bar"},q,btn("🔄 Reset order",resetOrder)),
     postCount,postList);
@@ -300,13 +356,14 @@ function postCard(p){
   const ref=db.collection("posts").doc(p.id);
   return h("article",{class:"card"+(p.hidden?" dim":"")},
     h("div",{class:"row"},
-      h("div",{class:"av"+(p.isAdminPost?" team":"")},p.isAdminPost?"✦":(p.avatar||"🙂")),
+      avEl(p.isAdminPost?"":p.avatar,p.isAdminPost?"team":"",p.isAdminPost?"\u2726":"\ud83d\ude42"),
       h("div",{class:"grow"},
         h("div",{class:"nm"},p.isAdminPost?"✦ BHT Team":(p.name||"?"),
           p.pinned&&h("span",{class:"tag"},"📌 pinned"),
           p.hidden&&h("span",{class:"tag red"},"🙈 hidden")),
         h("div",{class:"meta"},[p.city&&"📍 "+p.city,fmt(p.timestamp)].filter(Boolean).join(" · ")))),
     h("p",{class:"body clamp",title:"Tap to expand",onclick:e=>e.currentTarget.classList.toggle("clamp")},p.content||""),
+    isImg(p.imageUrl)&&h("img",{class:"pimg",src:p.imageUrl,alt:"post photo",loading:"lazy",onclick:()=>openImg(p.imageUrl)}),
     h("div",{class:"stats"},h("span",null,"👁 "+(p.viewCount||0)),h("span",null,"👍 "+n("like")),h("span",null,"😂 "+n("haha")),h("span",null,"❤️ "+n("heart")),h("span",null,"💬 "+(p.commentCount||0))),
     h("div",{class:"acts"},
       btn(p.pinned?"📌 Unpin":"📌 Pin",()=>run(p.pinned?"Post unpinned":"Post pinned 📌",()=>ref.update({pinned:!p.pinned})),p.pinned?"on":""),
@@ -314,6 +371,7 @@ function postCard(p){
       btn("💬 Comments",()=>{selectCommentsPost(p.id);cSel.value=p.id;setTab("comments");}),
       btn("✏️ Views",()=>editViews(p)),
       btn("👍",()=>editReaction(p,"like")),btn("😂",()=>editReaction(p,"haha")),btn("❤️",()=>editReaction(p,"heart")),
+      isImg(p.imageUrl)&&btn("\ud83d\uddbc Remove photo",()=>{if(confirm("Remove the photo from this post?"))run("Photo removed",()=>ref.update({imageUrl:null}));},"red"),
       btn("🗑 Delete",()=>deletePost(p),"red")));
 }
 function editViews(p){
@@ -367,25 +425,34 @@ async function resetOrder(){
 function buildNew(){
   const text=h("textarea",{class:"inp",placeholder:"Write the admin post…",style:"min-height:150px"});
   const city=h("input",{class:"inp",placeholder:"e.g. Casablanca",maxlength:"40"});
+  let photoFile=null;
+  const prev=h("img",{alt:"",style:"display:none"});
+  const fileIn=h("input",{type:"file",accept:"image/*",style:"display:none",onchange:e=>{const f=e.target.files&&e.target.files[0];if(!f)return;photoFile=f;prev.src=URL.createObjectURL(f);prev.style.display="";clr.style.display="";}});
+  const pickBtn=btn("\ud83d\uddbc Add photo",()=>fileIn.click(),"ghost");
+  const clr=btn("Remove",()=>{photoFile=null;fileIn.value="";prev.removeAttribute("src");prev.style.display="none";clr.style.display="none";},"red");
+  clr.style.display="none";
+  const pickRow=h("div",{class:"pick"},pickBtn,clr,prev,fileIn);
   const go=h("button",{class:"btn team",type:"button"},"✦ Publish as admin");
   go.addEventListener("click",async()=>{
     const content=text.value.trim();
-    if(!content)return;
+    if(!content&&!photoFile)return;
     go.disabled=true;
     const ok=await run("✦ Admin post published!",async()=>{
+      const imageUrl=photoFile?await uploadPhoto(photoFile):null;
       const ref=await db.collection("posts").add({
-        name:ADMIN_NAME,content,city:city.value.trim(),avatar:"✦",isAdminPost:true,authorUid:"admin",
+        name:ADMIN_NAME,content,imageUrl,city:city.value.trim(),avatar:"✦",isAdminPost:true,authorUid:"admin",
         timestamp:FV.serverTimestamp(),viewCount:0,viewers:[],reactions:{like:[],haha:[],heart:[]},order:0,pinned:false
       });
       try{await db.collection("broadcasts").add({type:"new_post",postId:ref.id,authorUid:"admin",postAuthorName:ADMIN_NAME,preview:content.slice(0,120),ts:FV.serverTimestamp()});}catch(e){console.warn(e);}
     });
     go.disabled=false;
-    if(ok){text.value="";city.value="";setTab("posts");}
+    if(ok){text.value="";city.value="";photoFile=null;fileIn.value="";prev.removeAttribute("src");prev.style.display="none";clr.style.display="none";setTab("posts");}
   });
   return h("section",{class:"panel"},
     h("div",{class:"form"},
       h("div",{class:"note"},h("div",{class:"av team"},"✦"),h("div",null,h("b",null,ADMIN_NAME),h("div",{class:"meta"},"This post appears with the admin badge"))),
       h("label",{class:"lbl"},"📝 Post content"),text,
+      h("label",{class:"lbl"},"\ud83d\uddbc Photo (optional)"),pickRow,
       h("label",{class:"lbl"},"📍 City (optional)"),city,
       go));
 }
@@ -443,7 +510,7 @@ function commentRow(c){
   return h("div",{class:"cm"},
     c.replyToName&&h("div",{class:"to"},"↪ replying to @"+c.replyToName),
     h("div",{class:"hd"},
-      h("div",{class:"nm"},c.isAdmin?h("span",{class:"tag team"},"✦ BHT Team"):(c.name||"?"),h("span",{class:"meta",style:"font-weight:400"},fmt(c.timestamp))),
+      h("div",{class:"nm"},isImg(c.avatar)&&avEl(c.avatar,"cav"),c.isAdmin?h("span",{class:"tag team"},"✦ BHT Team"):(c.name||"?"),h("span",{class:"meta",style:"font-weight:400"},fmt(c.timestamp))),
       h("div",{class:"acts"},
         !c.isAdmin&&btn("↩ Reply",()=>setReply({id:c.id,name:c.name})),
         btn("🗑",()=>deleteComment(c),"red"))),
@@ -504,7 +571,7 @@ function buildChat(){
 function renderChat(){
   chatList.replaceChildren(...(S.chat.length?S.chat.map(m=>h("div",{class:"card"+(m.removed?" dim":"")},
     h("div",{class:"row"},
-      h("div",{class:"av"+(m.isTeam?" team":"")},m.emoji||"🙂"),
+      avEl(m.photo||m.photoURL||m.emoji,m.isTeam?"team":"","\ud83d\ude42"),
       h("div",{class:"grow"},
         h("div",{class:"nm"},m.isTeam?"✦ BHT Team":(m.name||"?"),m.removed&&h("span",{class:"tag red"},"removed")),
         h("div",{class:"meta"},fmt(m.ts)+" · ◉ "+(m.viewCount||0)+(Object.values(m.reactions||{}).flat().length?" · "+Object.values(m.reactions||{}).flat().length+" reactions":""))),
@@ -615,6 +682,128 @@ function delUnf(m,rep){
     const rs=(S.urep||[]).filter(r=>r.responseId===m.id);
     for(const r of rs){try{await db.collection("unfiltered_reports").doc(r.id).delete();}catch(e){}}
   });
+}
+
+/* ================= PEOPLE ================= */
+let peopleList,peopleCount,peopleTabs;
+const banKey=e=>encodeURIComponent(String(e||"").trim().toLowerCase());
+function buildPeople(){
+  const q=h("input",{class:"inp",type:"search",placeholder:"Search name, username, email, device\u2026",oninput:e=>{S.pq=e.target.value;renderPeople();}});
+  const be=h("input",{class:"inp",type:"email",placeholder:"Ban an email address\u2026",autocapitalize:"off",onkeydown:e=>{if(e.key==="Enter"){e.preventDefault();doBan();}}});
+  const doBan=()=>{const v=be.value.trim();if(!v)return;const known=S.priv.find(p=>String(p.email||"").toLowerCase()===v.toLowerCase());banEmail(v,known?known.id:null,"");be.value="";};
+  peopleTabs=h("div",{class:"tabs",style:"padding:4px 0 8px"});
+  peopleCount=h("div",{class:"count"});
+  peopleList=h("div",null,loader("Loading people\u2026"));
+  return h("section",{class:"panel"},
+    h("div",{class:"bar"},q),
+    h("div",{class:"bar"},be,btn("\u26d4 Ban",doBan,"red")),
+    peopleTabs,peopleCount,peopleList);
+}
+function devLabel(d){
+  if(!d)return "";
+  return [d.model,d.os?(d.os+(d.osVersion?" "+d.osVersion:"")):""].filter(Boolean).join(" \u00b7 ");
+}
+function connLabel(d){
+  if(!d)return "";
+  const t={wifi:"Wi-Fi",cellular:"Mobile data",ethernet:"Ethernet",bluetooth:"Bluetooth",none:"Offline",other:"Other"}[d.connection]||d.connection||"";
+  const n=d.network?String(d.network).toUpperCase():"";
+  return [t,n,d.downlink?d.downlink+" Mbps":""].filter(Boolean).join(" \u00b7 ");
+}
+function banEmail(email,uid,name){
+  email=String(email||"").trim().toLowerCase();
+  if(!/^\S+@\S+\.\S+$/.test(email))return toast("Enter a valid email",true);
+  if(!confirm("Ban "+email+"?\nThey will be signed out and blocked from BHT."))return;
+  run("Banned "+email,async()=>{
+    const b=db.batch();
+    b.set(db.collection("banned_emails").doc(banKey(email)),{email:email,uid:uid||null,name:name||null,ts:FV.serverTimestamp()});
+    if(uid)b.set(db.collection("users").doc(uid),{banned:true,bannedAt:FV.serverTimestamp()},{merge:true});
+    await b.commit();
+  });
+}
+function unbanEmail(email,uid){
+  if(!confirm("Unban "+(email||"this user")+"?"))return;
+  run("Unbanned",async()=>{
+    const b=db.batch();
+    if(email)b.delete(db.collection("banned_emails").doc(banKey(email)));
+    if(uid)b.set(db.collection("users").doc(uid),{banned:false},{merge:true});
+    await b.commit();
+  });
+}
+function banUid(u){
+  if(!confirm("Ban "+(u.name||u.username||"this user")+"?"))return;
+  run("User banned",()=>db.collection("users").doc(u.id).set({banned:true,bannedAt:FV.serverTimestamp()},{merge:true}));
+}
+function renderPeople(){
+  if(!peopleList)return;
+  const banned=new Set(S.bans.map(b=>b.id));
+  const priv={};S.priv.forEach(p=>{priv[p.id]=p;});
+  const pres={};S.presence.forEach(p=>{pres[p.uid]=p;});
+  const isB=(u,p)=>!!u.banned||(p.email&&banned.has(banKey(p.email)));
+  const all=S.users.map(u=>{const p=priv[u.id]||{};return{u:u,p:p,on:!!(pres[u.id]&&presOn(pres[u.id])),b:isB(u,p)};});
+  const nBanned=Math.max(S.bans.length,all.filter(x=>x.b).length);
+
+  peopleTabs.replaceChildren(
+    h("button",{type:"button",class:"tab"+(S.pf==="all"?" on":""),onclick:()=>{S.pf="all";renderPeople();}},"All ("+S.users.length+")"),
+    h("button",{type:"button",class:"tab"+(S.pf==="banned"?" on":""),onclick:()=>{S.pf="banned";renderPeople();}},"\u26d4 Banned ("+nBanned+")"));
+
+  if(S.uErr&&!S.uLoaded){peopleCount.textContent="";peopleList.replaceChildren(h("p",{class:"empty"},"Couldn't load people.\nCheck your Firestore rules."));return;}
+  if(!S.uLoaded){peopleCount.textContent="";peopleList.replaceChildren(loader("Loading people\u2026"));return;}
+
+  const q=S.pq.trim().toLowerCase();
+  const kv=(k,v)=>h("div",{class:"meta",style:"display:flex;gap:8px;margin-top:3px"},h("b",{style:"min-width:76px;color:var(--text);font-weight:700"},k),h("span",{style:"overflow-wrap:anywhere"},v||"\u2014"));
+  const note=S.pErr?h("p",{class:"meta",style:"margin:0 2px 10px;color:var(--red)"},"Emails & device info can't be read (permission denied on users_private)."):null;
+
+  if(S.pf==="banned"){
+    const rows=S.bans.slice().sort((x,y)=>((y.ts&&y.ts.toMillis?y.ts.toMillis():0)-(x.ts&&x.ts.toMillis?x.ts.toMillis():0)))
+      .filter(b=>!q||[b.email,b.name].some(v=>String(v||"").toLowerCase().includes(q)));
+    const byUid={};S.users.forEach(u=>{byUid[u.id]=u;});
+    const flagged=all.filter(x=>x.u.banned&&!(x.p.email&&banned.has(banKey(x.p.email))))
+      .filter(x=>!q||[x.u.name,x.u.username].some(v=>String(v||"").toLowerCase().includes(q)));
+    peopleCount.textContent=(rows.length+flagged.length)+" banned";
+    const cards=[
+      ...rows.map(b=>{const u=b.uid&&byUid[b.uid];
+        return h("div",{class:"card ban"},
+          h("div",{class:"row"},avEl(u&&u.photoURL,"","\u26d4"),
+            h("div",{class:"grow"},h("div",{class:"nm"},b.email,h("span",{class:"tag red"},"banned")),
+              h("div",{class:"meta"},[u&&(u.name||u.username),b.ts?fmt(b.ts):""].filter(Boolean).join(" \u00b7 ")||"email only")),
+            btn("Unban",()=>unbanEmail(b.email,b.uid),"on")));}),
+      ...flagged.map(x=>h("div",{class:"card ban"},
+        h("div",{class:"row"},avEl(x.u.photoURL,"","\ud83d\ude42"),
+          h("div",{class:"grow"},h("div",{class:"nm"},x.u.name||"?",h("span",{class:"tag red"},"banned")),h("div",{class:"meta"},"@"+(x.u.username||"?")+(x.p.email?" \u00b7 "+x.p.email:""))),
+          btn("Unban",()=>unbanEmail(x.p.email,x.u.id),"on"))))
+    ];
+    peopleList.replaceChildren(...(cards.length?cards:[h("p",{class:"empty"},"Nobody is banned.")]));
+    return;
+  }
+
+  let list=all;
+  if(q)list=list.filter(x=>[x.u.name,x.u.username,x.p.email,devLabel(x.p.device),x.p.device&&x.p.device.browser,x.p.device&&x.p.device.timeZone].some(v=>String(v||"").toLowerCase().includes(q)));
+  peopleCount.textContent=list.length+" of "+S.users.length+" people \u00b7 "+list.filter(x=>x.on).length+" online now";
+  const card=({u,p,on,b})=>{
+    const d=p.device,adm=u.role==="admin";
+    const ph=isImg(u.photoURL)?u.photoURL:null;
+    return h("div",{class:"card"+(b?" ban":"")},
+      h("div",{class:"row"},
+        avEl(ph,adm?"team":"",adm?"\u2726":"\ud83d\ude42"),
+        h("div",{class:"grow"},
+          h("div",{class:"nm"},u.name||"?",adm&&h("span",{class:"tag team"},"admin"),b&&h("span",{class:"tag red"},"banned"),h("span",{class:"tag "+(on?"green":""),style:on?"":"background:rgba(120,120,128,.14);color:var(--muted)"},on?"online":"offline")),
+          h("div",{class:"meta"},"@"+(u.username||"?")+" \u00b7 joined "+fmt(u.createdAt)))),
+      h("div",{style:"margin-top:10px;border-top:1px solid var(--line);padding-top:8px"},
+        kv("Email",p.email),
+        kv("Device",devLabel(d)),
+        kv("Browser",d&&d.browser),
+        kv("Time zone",d&&d.timeZone),
+        kv("Connection",connLabel(d)),
+        kv("Language",d&&d.language),
+        kv("Screen",d&&d.screen),
+        kv("Last seen",p.lastSeen?fmt(p.lastSeen):""),
+        !d&&h("div",{class:"meta",style:"margin-top:6px"},"No device info yet \u2014 it is saved the next time this person opens the site."),
+        h("div",{class:"acts",style:"margin-top:10px"},
+          p.email&&btn("Copy email",()=>copyTxt(p.email,"Email copied")),
+          btn("Copy UID",()=>copyTxt(u.id,"UID copied")),
+          !adm&&(b?btn("Unban",()=>unbanEmail(p.email,u.id),"on"):btn("\u26d4 Ban",()=>p.email?banEmail(p.email,u.id,u.name):banUid(u)),"red"))));
+  };
+  peopleList.replaceChildren(...(note?[note]:[]),...(list.length?list.map(card):[h("p",{class:"empty"},"No people found.")]));
 }
 
 /* ================= STATS ================= */
