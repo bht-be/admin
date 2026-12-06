@@ -112,6 +112,15 @@ h3{font-size:15px;margin:6px 2px 10px}
 @keyframes spin{to{transform:rotate(360deg)}}
 .card.ban{box-shadow:0 0 0 1.5px rgba(239,68,68,.35)}
 @keyframes tin{from{opacity:0;transform:translate(-50%,8px)}to{opacity:1;transform:translate(-50%,0)}}
+.dmw{display:flex;flex-direction:column;gap:12px}
+.dmm{max-width:84%;display:flex;flex-direction:column;gap:3px}
+.dmm.l{align-self:flex-start}.dmm.r{align-self:flex-end;align-items:flex-end}
+.dmm .who2{font-size:11.5px;color:var(--muted);font-weight:700}
+.dmm .bub{background:#efefef;border-radius:18px;padding:8px 13px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14.5px;line-height:1.4}
+.dmm.r .bub{background:linear-gradient(160deg,#7b5cf6,#4a5df9);color:#fff}
+.dmm .bub.rm{opacity:.5;text-decoration:line-through}
+.dmm .nq{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:12px;padding:6px 10px;background:#fff;max-width:100%;overflow-wrap:anywhere}
+.dmm .acts{opacity:.9}
 @media(min-width:700px){.grid{grid-template-columns:repeat(4,1fr)}}
 </style>
 </head>
@@ -227,7 +236,7 @@ async function syncClock(){
 function stopAll(){
   S.unsubs.forEach(u=>{try{u();}catch(e){}});S.unsubs=[];
   S.timers.forEach(clearInterval);S.timers=[];
-  S.posts=[];S.comments=[];S.chat=[];S.presence=[];S.users=[];S.priv=[];S.bans=[];S.uLoaded=false;S.uErr=false;S.pErr=false;S.cpost="";S.reply=null;S.selSig="";
+  try{if(dmUn)dmUn();}catch(e){}dmUn=null;S.dms=[];S.dmOpen=null;S.dmMsgs=[];S.posts=[];S.comments=[];S.chat=[];S.presence=[];S.users=[];S.priv=[];S.bans=[];S.uLoaded=false;S.uErr=false;S.pErr=false;S.cpost="";S.reply=null;S.selSig="";
 }
 function listen(q,onData,onErr){
   const un=q.onSnapshot(onData,e=>{console.error(e);toast(errMsg(e),true);if(onErr)onErr(e);});
@@ -267,8 +276,8 @@ function showLogin(msg){
 }
 
 /* ================= app shell ================= */
-const TABS=[["posts","Posts"],["people","People"],["new","New post"],["comments","Comments"],["chat","Chat"],["unf","Unfiltered"],["stats","Stats"]];
-let panels={},tabBtns={};
+const TABS=[["posts","Posts"],["people","People"],["new","New post"],["comments","Comments"],["chat","Chat"],["dms","DMs"],["unf","Unfiltered"],["stats","Stats"]];
+let panels={},tabBtns={};let dmBar,dmHead,dmList,dmQ,dmUn=null;
 let postList,postCount,cSel,cList,cText,chips,replyBar,chatList,chatText,statsEl;
 
 function setTab(t){
@@ -276,12 +285,14 @@ function setTab(t){
   for(const k in panels){panels[k].classList.toggle("on",k===t);tabBtns[k].classList.toggle("on",k===t);}
   if(t==="stats")renderStats();
   if(t==="people")renderPeople();
+  if(t==="dms")renderDms();
   window.scrollTo({top:0});
 }
 
 function startApp(user){
   stopAll();
-  panels={posts:buildPosts(),people:buildPeople(),new:buildNew(),comments:buildComments(),chat:buildChat(),unf:buildUnf(),stats:buildStats()};
+  S.dms=[];S.dmOpen=null;S.dmMsgs=[];S.dmq="";S.dmUser="";S.dmErr=false;
+  panels={posts:buildPosts(),people:buildPeople(),new:buildNew(),comments:buildComments(),chat:buildChat(),dms:buildDms(),unf:buildUnf(),stats:buildStats()};
   tabBtns={};
   TABS.forEach(([k,l])=>{tabBtns[k]=h("button",{type:"button",class:"tab",onclick:()=>setTab(k)},l);});
   appEl.replaceChildren(
@@ -305,6 +316,9 @@ function startApp(user){
     S.chat=snap.docs.map(d=>({id:d.id,...d.data()}));
     renderChat();
   });
+  listen(db.collection("dm_threads").orderBy("lastTs","desc").limit(300),snap=>{
+    S.dms=snap.docs.map(d=>({id:d.id,...d.data()}));S.dmErr=false;renderDms();
+  },()=>{S.dmErr=true;renderDms();});
   listen(db.collection("site_settings").doc("unfiltered"),snap=>{
     S.unf=!!(snap.exists&&snap.data().visible===true);
     renderUnf();
@@ -583,6 +597,79 @@ function removeChatMsg(m){
   run("Message removed",()=>db.collection("chat_messages").doc(m.id).update({removed:true,removedBy:"admin",text:"",reactions:{}}));
 }
 
+
+/* ================= DMs (private chats between users) ================= */
+function uinfo(uid,t){
+  const p=S.presence.find(x=>x.uid===uid),u=S.users.find(x=>x.id===uid);
+  const name=(u&&(u.name||u.username))||(p&&p.name)||(t&&t.names&&t.names[uid])||"Unknown";
+  const photo=(u&&isImg(u.photoURL)&&u.photoURL)||(p&&p.emoji)||null;
+  return {name:name,photo:photo,username:u&&u.username};
+}
+function buildDms(){
+  dmQ=h("input",{class:"inp",type:"search",placeholder:"\ud83d\udd0d  Search a person, username or message\u2026",oninput:e=>{S.dmq=e.target.value;renderDms();}});
+  dmBar=h("div",{class:"bar"},dmQ);
+  dmHead=h("div");
+  dmList=h("div",null,loader("Loading chats\u2026"));
+  return h("section",{class:"panel"},dmBar,dmHead,dmList);
+}
+function openDm(t){
+  if(dmUn){try{dmUn();}catch(e){}dmUn=null;}
+  S.dmOpen=t;S.dmMsgs=[];renderDms();window.scrollTo({top:0});
+  dmUn=db.collection("dm_threads").doc(t.id).collection("messages").orderBy("ts","asc").limit(1000).onSnapshot(snap=>{
+    S.dmMsgs=snap.docs.map(d=>({id:d.id,...d.data()}));
+    if(S.dmOpen&&S.dmOpen.id===t.id)renderDms();
+  },e=>{toast(errMsg(e),true);});
+}
+function closeDm(){
+  if(dmUn){try{dmUn();}catch(e){}dmUn=null;}
+  S.dmOpen=null;S.dmMsgs=[];renderDms();
+}
+function toggleDmMsg(t,m){
+  run(m.removed?"Message restored":"Message hidden from users",()=>db.collection("dm_threads").doc(t.id).collection("messages").doc(m.id).update({removed:!m.removed}));
+}
+function renderDms(){
+  if(!dmList)return;
+  dmBar.style.display=S.dmOpen?"none":"";
+  if(S.dmOpen){renderDmThread();return;}
+  if(S.dmErr&&!S.dms.length){dmHead.replaceChildren();dmList.replaceChildren(h("p",{class:"empty"},"Couldn't load DMs.\nAdd the dm_threads rules to Firestore (admin read access)."));return;}
+  const q=S.dmq.trim().toLowerCase();
+  let list=S.dms;
+  if(S.dmUser)list=list.filter(t=>(t.members||[]).includes(S.dmUser));
+  if(q)list=list.filter(t=>(t.members||[]).some(m=>{const i=uinfo(m,t);return [i.name,i.username,m].some(v=>String(v||"").toLowerCase().includes(q));})||String(t.last&&t.last.text||"").toLowerCase().includes(q));
+  dmHead.replaceChildren(...(S.dmUser?[h("div",{class:"note"},h("span",{class:"grow"},"Chats of ",h("b",null,uinfo(S.dmUser).name)),btn("\u2715 Show all",()=>{S.dmUser="";renderDms();}))]:[]),
+    h("div",{class:"count"},list.length+" conversation"+(list.length===1?"":"s")+" \u00b7 newest first"));
+  const card=t=>{
+    const [a,b]=t.members||[];const ia=uinfo(a,t),ib=uinfo(b,t);const lt=t.last||{};const ls=uinfo(lt.uid,t);
+    return h("div",{class:"card",style:"cursor:pointer",onclick:()=>openDm(t)},
+      h("div",{class:"row"},
+        h("div",{style:"display:flex;flex:none"},avEl(ia.photo,"","\ud83d\ude42"),h("div",{style:"margin-left:-12px;border:2px solid #fff;border-radius:14px"},avEl(ib.photo,"","\ud83d\ude42"))),
+        h("div",{class:"grow"},
+          h("div",{class:"nm"},ia.name," \u21c4 ",ib.name),
+          h("div",{class:"meta"},fmt(t.lastTs))),),
+      h("p",{class:"body",style:"cursor:pointer;margin:8px 0 8px"},h("b",null,ls.name+": "),lt.note?"\u21a9 (note reply) ":"",lt.text||""),
+      h("div",{class:"acts",onclick:e=>e.stopPropagation()},
+        btn("\ud83d\udcac Open chat",()=>openDm(t),"on"),
+        btn("All chats of "+ia.name,()=>{S.dmUser=a;renderDms();}),
+        btn("All chats of "+ib.name,()=>{S.dmUser=b;renderDms();})));
+  };
+  dmList.replaceChildren(...(list.length?list.map(card):[h("p",{class:"empty"},S.dms.length?"No match.":"No private chats yet.")]));
+}
+function renderDmThread(){
+  const t=S.dmOpen;const [a,b]=t.members||[];const ia=uinfo(a,t),ib=uinfo(b,t);
+  dmHead.replaceChildren(h("div",{class:"form",style:"margin-bottom:12px"},
+    h("div",{class:"row"},btn("\u2039 Back",closeDm),
+      h("div",{class:"grow"},h("div",{class:"nm"},ia.name," \u21c4 ",ib.name),h("div",{class:"meta"},S.dmMsgs.length+" messages"))),
+    h("div",{class:"acts",style:"margin-top:10px"},btn("All chats of "+ia.name,()=>{closeDm();S.dmUser=a;renderDms();}),btn("All chats of "+ib.name,()=>{closeDm();S.dmUser=b;renderDms();}))));
+  dmList.replaceChildren(h("div",{class:"dmw"},...(S.dmMsgs.length?S.dmMsgs.map(m=>{
+    const i=uinfo(m.uid,t);const side=m.uid===a?"l":"r";
+    return h("div",{class:"dmm "+side},
+      h("span",{class:"who2"},i.name+" \u00b7 "+fmt(m.ts)),
+      m.note&&h("div",{class:"nq"},"\u21a9 replied to ",h("b",null,m.note.name||"a note"),"\u2019s note: ",m.note.text||""),
+      h("div",{class:"bub"+(m.removed?" rm":"")},m.text||""),
+      h("div",{class:"acts"},m.removed&&h("span",{class:"tag red"},"hidden from users"),btn(m.removed?"Restore":"\u232b Hide",()=>toggleDmMsg(t,m),m.removed?"on":"red")));
+  }):[h("p",{class:"empty"},"No messages.")])));
+}
+
 /* ================= UNFILTERED (show / hide + monitor everything) ================= */
 let unfTop=null,unfTabs=null,unfList=null,unfQ=null;
 const shortId=id=>String(id||"?").slice(0,8)+"…";
@@ -800,7 +887,7 @@ function renderPeople(){
         !d&&h("div",{class:"meta",style:"margin-top:6px"},"No device info yet \u2014 it is saved the next time this person opens the site."),
         h("div",{class:"acts",style:"margin-top:10px"},
           p.email&&btn("Copy email",()=>copyTxt(p.email,"Email copied")),
-          btn("Copy UID",()=>copyTxt(u.id,"UID copied")),
+          btn("Copy UID",()=>copyTxt(u.id,"UID copied")),btn("\ud83d\udcac Chats",()=>{closeDm();S.dmUser=u.id;S.dmq="";if(dmQ)dmQ.value="";setTab("dms");}),
           !adm&&(b?btn("Unban",()=>unbanEmail(p.email,u.id),"on"):btn("\u26d4 Ban",()=>p.email?banEmail(p.email,u.id,u.name):banUid(u)),"red"))));
   };
   peopleList.replaceChildren(...(note?[note]:[]),...(list.length?list.map(card):[h("p",{class:"empty"},"No people found.")]));
